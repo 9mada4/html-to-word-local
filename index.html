@@ -155,7 +155,20 @@ async function prepare(html, find, warn) {
     if (l.media) s.media = l.media;
     l.replaceWith(s);
   }
-  doc.querySelectorAll('script,noscript,template,iframe,frame,object,embed,link,base,meta,source,video,audio').forEach(e => e.remove());
+  // 動画や地図などは取り込めないので、同じ大きさの目印に置き換えて、あとで文字にする
+  const KIND = { video: '動画', audio: '音声', canvas: '図' };
+  for (const e of doc.querySelectorAll('iframe,frame,object,embed,video,audio,canvas')) {
+    if (!e.isConnected) continue;
+    const n = e.localName, a = k => (e.getAttribute(k) || '').trim(), url = a('src') || a('data') || e.querySelector('source')?.getAttribute('src') || '';
+    if (n === 'audio' && !e.hasAttribute('controls') || n === 'iframe' && !e.hasAttribute('srcdoc') && /^(about:.*)?$/.test(url)) { e.remove(); continue; }
+    if (n === 'frame') { warn.embed++; e.remove(); continue; }
+    const s = doc.createElement('span');
+    for (const k of ['id', 'class', 'style', 'hidden']) if (e.hasAttribute(k)) s.setAttribute(k, e.getAttribute(k));
+    for (const k of ['width', 'height']) if (/^\d+(px|%)?$/.test(a(k)) && !s.style[k]) s.style[k] = /\D/.test(a(k)) ? a(k) : a(k) + 'px';
+    s.setAttribute('data-h2w-embed', KIND[n] || '埋め込み'); s.setAttribute('data-h2w-name', a('title') || a('aria-label')); s.setAttribute('data-h2w-url', /^https?:/i.test(url) ? url : '');
+    e.replaceWith(s);
+  }
+  doc.querySelectorAll('script,noscript,template,link,base,meta,source').forEach(e => e.remove());
   doc.querySelectorAll('details').forEach(d => { d.open = true; });
   for (const img of doc.querySelectorAll('img')) {
     img.removeAttribute('srcset'); img.removeAttribute('loading');
@@ -170,7 +183,7 @@ async function prepare(html, find, warn) {
     if (!done) { img.setAttribute('data-h2w-missing', ''); img.removeAttribute('src'); }
   }
   const st = doc.createElement('style');
-  st.textContent = 'html,body{margin:0!important;padding:0!important;max-width:none!important;width:auto!important;height:auto!important}*{animation:none!important;transition:none!important}';
+  st.textContent = 'html,body{margin:0!important;padding:0!important;max-width:none!important;width:auto!important;height:auto!important}*{animation:none!important;transition:none!important}:where([data-h2w-embed]){display:inline-block;width:300px;height:150px}';
   doc.head.append(st);
   return { html: (doc.compatMode === 'CSS1Compat' ? '<!DOCTYPE html>' : '') + doc.documentElement.outerHTML, base, title: doc.title.trim(), lang: doc.documentElement.lang };
 }
@@ -277,7 +290,7 @@ function fontClass(css) {
 }
 
 async function convert(html, find, opt) {
-  const warn = { css: 0, img: 0 };
+  const warn = { css: 0, img: 0, embed: 0 };
   const src = await prepare(html, find, warn);
   const [pw, ph] = PAPER[opt.paper], cw = pw - MARGIN * 2;
   const frame = document.createElement('iframe');
@@ -287,8 +300,91 @@ async function convert(html, find, opt) {
   frame.srcdoc = src.html; document.body.append(frame);
   try {
     await loaded;
+    asWide(frame, frame.style.width);
     return await build(frame.contentDocument, frame.contentWindow, src, opt, warn, pw, ph, cw);
   } finally { frame.remove(); }
+}
+
+// 用紙の幅で組むとスマホ用の表示に切り替わるページが多いので、@mediaの条件だけはPCの画面幅で判定しておく
+const SCREEN = 1280;
+function asWide(frame, width) {
+  const win = frame.contentWindow, lists = [];
+  const visit = rules => { for (const r of rules) { if (r.media?.length) lists.push(r.media); if (r.styleSheet) sheet(r.styleSheet); else if (r.cssRules?.length) visit(r.cssRules); } };
+  const sheet = s => { if (s.media.length) lists.push(s.media); try { visit(s.cssRules); } catch { /* 読めないCSS */ } };
+  for (const s of frame.contentDocument.styleSheets) sheet(s);
+  frame.style.width = SCREEN + 'px'; frame.contentDocument.documentElement.getBoundingClientRect();
+  const on = lists.map(m => win.matchMedia(m.mediaText).matches);
+  lists.forEach((m, i) => { m.mediaText = on[i] ? 'all' : 'not all'; });
+  frame.style.width = width;
+}
+
+/* ===== CSSの ::before / ::after で付けた文字 ===== */
+const roman = n => [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']].reduce((s, [v, t]) => { while (n >= v) { s += t; n -= v; } return s; }, '');
+const alpha = n => { let s = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(97 + (n - 1) % 26) + s; return s; };
+const kanji = n => { let s = ''; for (const [v, t] of [[1000, '千'], [100, '百'], [10, '十'], [1, '']]) { const d = Math.floor(n / v); n %= v; if (d) s += (d > 1 || v === 1 ? '〇一二三四五六七八九'[d] : '') + t; } return s; };
+function countText(n, style = 'decimal') {
+  if (style === 'none') return '';
+  if (/^(disc|circle|square)$/.test(style)) return { disc: '•', circle: '◦', square: '▪' }[style];
+  if (style === 'decimal-leading-zero') return String(n).padStart(2, '0');
+  const f = n > 0 && n < 4000 && (/roman/.test(style) ? roman : /(alpha|latin)$/.test(style) ? alpha : /^(cjk-ideographic|japanese-informal)$/.test(style) ? kanji : null);
+  return f ? (/^upper/.test(style) ? f(n).toUpperCase() : f(n)) : String(n);
+}
+// 要素ごとに、前後に付く文字を求める。番号（CSSカウンター）と引用符は、文書の先頭から順に数える
+function pseudoTexts(root, win) {
+  const found = new Map(), counters = new Map(); let depth = 0;
+  const top = n => counters.get(n)?.at(-1);
+  const make = (n, v, owner) => { if (!counters.has(n)) counters.set(n, []); const s = counters.get(n); if (s.at(-1)?.owner === owner) s.pop(); s.push({ v, owner }); };
+  const pairs = v => [...v.matchAll(/(?:reversed\()?([^\s()]+)\)?\s+(-?\d+)/g)].map(m => [m[1], +m[2]]);
+  function count(c, owner, el) {
+    for (const [n, v] of pairs(c.counterReset)) make(n, v, owner);
+    if (el && /^(ol|ul|menu)$/.test(el.localName)) make('list-item', el.localName === 'ol' ? el.start - 1 : 0, owner);
+    const add = pairs(c.counterIncrement);
+    if (el?.localName === 'li' && !add.some(a => a[0] === 'list-item')) add.push(['list-item', 1]);
+    for (const [n, v] of add) { if (!top(n)) make(n, 0, owner); top(n).v += v; }
+    if (el?.localName === 'li' && el.hasAttribute('value')) top('list-item').v = el.value;
+    for (const [n, v] of pairs(c.counterSet || '')) { if (!top(n)) make(n, 0, owner); top(n).v = v; }
+  }
+  const unquote = s => s.slice(1, -1).replace(/\\(?:([0-9a-f]{1,6})\s?|([^]))/gi, (_, h, t) => h ? String.fromCodePoint(parseInt(h, 16) || 0xfffd) : t);
+  function quote(open, c, el) {
+    const own = [...c.quotes.matchAll(/"(?:\\[^]|[^"\\])*"/g)].map(m => unquote(m[0]));
+    const q = own.length ? own : c.quotes === 'none' ? ['', ''] : /^ja/i.test(el.closest('[lang]')?.lang || '') ? ['「', '」', '『', '』'] : ['“', '”', '‘', '’'];
+    if (!open) depth = Math.max(0, depth - 1);
+    const i = Math.min(depth, q.length / 2 - 1) * 2; if (open) depth++;
+    return q[i + (open ? 0 : 1)];
+  }
+  function text(c, el) {
+    let out = '';
+    for (const m of c.content.matchAll(/("(?:\\[^]|[^"\\])*")|(\/)|(counters?|attr|url|[\w-]*gradient)\(((?:"(?:\\[^]|[^"\\])*"|[^")])*)\)|(no-)?(open|close)-quote/g)) {
+      if (m[2]) break;                 // 「/」の後ろは読み上げ用の説明
+      if (m[1]) out += unquote(m[1]);
+      else if (m[6]) { const q = quote(m[6] === 'open', c, el); if (!m[5]) out += q; }
+      else if (m[3] === 'attr') out += el.getAttribute(m[4].split(/[\s,]/)[0]) || '';
+      else if (/^counter/.test(m[3])) {
+        const [n, ...a] = m[4].match(/"(?:\\[^]|[^"\\])*"|[^\s,]+/g) || [], sep = m[3] === 'counters' ? unquote(a.shift() || '""') : null;
+        const s = counters.get(n) || [{ v: 0 }];
+        out += (sep == null ? s.slice(-1) : s).map(k => countText(k.v, a[0])).join(sep || '');
+      }
+    }
+    return out.replace(/[\ue000-\uf8ff\u200b\ufeff]|[\u{f0000}-\u{10ffff}]/gu, '');   // アイコン用フォントの文字はWordでは出せない
+  }
+  function side(el, which) {
+    const c = win.getComputedStyle(el, '::' + which); if (/^(none|normal)$/.test(c.content) || c.display === 'none') return null;
+    count(c, el);
+    const t = text(c, el), out = /absolute|fixed/.test(c.position);
+    if (!t.trim() || c.visibility === 'hidden' || c.opacity === '0' || out && (num(c.width) <= 1.5 || num(c.height) <= 1.5)) return null;
+    const aside = out || c.float !== 'none' || /flex|grid/.test(win.getComputedStyle(el).display);
+    return { t, c, lead: aside && which === 'before', block: !aside && /^(block|flex|grid|table|list-item)$/.test(c.display) };
+  }
+  (function go(el) {
+    const c = win.getComputedStyle(el); if (c.display === 'none') return;
+    count(c, el.parentNode, el);
+    const before = side(el, 'before');
+    if (!/^(svg|math|select|textarea)$/.test(el.localName)) for (const k of el.children) go(k);
+    const after = side(el, 'after');
+    if (before || after) found.set(el, { before, after });
+    for (const s of counters.values()) while (s.at(-1)?.owner === el) s.pop();
+  })(root);
+  return found;
 }
 
 async function build(doc, win, src, opt, warn, pw, ph, cw) {
@@ -298,6 +394,7 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
     const c = [...doc.querySelectorAll('main,[role=main],article')].sort((a, b) => b.textContent.length - a.textContent.length)[0];
     if (c) root = c;
   }
+  const extra = pseudoTexts(doc.documentElement, win);
   // 最も多く使われている文字サイズを本文とみなす
   const sizes = new Map(), walker = doc.createTreeWalker(root, 4);
   for (let n; (n = walker.nextNode());) { const l = n.data.trim().length; if (l && !/^(STYLE|TITLE)$/.test(n.parentElement.tagName)) { const s = num(css(n.parentElement).fontSize); sizes.set(s, (sizes.get(s) || 0) + l); } }
@@ -349,8 +446,8 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
     if (p.va) s += `<w:vertAlign w:val="${p.va}"/>`;
     return s && `<w:rPr>${s}</w:rPr>`;
   }
-  function props(el, x) {
-    const c = css(el), base = styleBase[x.style];
+  function props(el, x, c = css(el)) {
+    const base = styleBase[x.style];
     const p = { b: +c.fontWeight >= 600, i: c.fontStyle !== 'normal', u: x.u, s: x.s, va: x.va, link: x.link, font: fontOf(fontClass(c.fontFamily)) };
     if (!opt.look) {
       if (x.style.startsWith('Heading')) p.b = base.b;
@@ -385,6 +482,8 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
   }
   function flush(st) {
     if (!st.runs.length) return;
+    // 段落の横に浮かせた記号（::before）だけなら、次の段落の先頭に付ける
+    if (st.runs.some(r => r.lead) && st.runs.every(r => r.lead || r.zero || r.text != null && !r.text.trim())) return;
     const x = st.blk; let runs = squeeze(st.runs); st.runs = [];
     const real = runs.filter(r => !r.zero);
     if (!real.length) { st.runs = runs; return; }
@@ -440,6 +539,9 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
     if (h[0] === '#') { let id = h.slice(1); try { id = decodeURIComponent(id); } catch { /* そのまま */ } return marks.has(id) ? `w:anchor="${marks.get(id)}"` : null; }
     let u = h;
     if (!/^(https?|mailto|tel):/i.test(h)) { if (!src.base || !h || /^[a-z][\w+.-]*:/i.test(h)) return null; try { u = new URL(h, src.base).href; } catch { return null; } }
+    return linkTo(u);
+  }
+  function linkTo(u) {
     try { u = new URL(u).href; } catch { return null; }
     if (!linkIds.has(u)) linkIds.set(u, addRel('hyperlink', u, true));
     return `r:id="${linkIds.get(u)}"`;
@@ -604,21 +706,32 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
     const frame = '<w:bdr w:val="single" w:sz="4" w:space="0" w:color="808080"/>';
     const inner = pr.replace(/^<w:rPr>|<\/w:rPr>$/g, ''), at = inner.search(/<w:(shd|vertAlign) /);
     const rp = `<w:rPr>${at < 0 ? inner + frame : inner.slice(0, at) + frame + inner.slice(at)}</w:rPr>`;
+    // Wordは行末の空白に枠を描かないので、空白で終わるときは改行しない空白を足す
+    const tail = t => t.endsWith('\u3000') ? t + '\u00a0' : t;
     const run = t => `<w:r>${rp}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
     if (tag === 'select') {              // Wordでも選べるドロップダウンにする
       const seen = new Set(), items = [...el.options].map(o => o.text.trim()).filter(t => t && !seen.has(t) && seen.add(t));
       const now = [...el.selectedOptions].map(o => o.text.trim()).join('、') || '\u3000\u3000\u3000';
-      st.runs.push({ xml: `<w:sdt><w:sdtPr><w:id w:val="${++sdtNo}"/><w:dropDownList>${items.map(t => `<w:listItem w:displayText="${esc(t)}" w:value="${esc(t)}"/>`).join('')}</w:dropDownList></w:sdtPr><w:sdtContent>${run(now)}</w:sdtContent></w:sdt>` });
+      st.runs.push({ xml: `<w:sdt><w:sdtPr><w:id w:val="${++sdtNo}"/><w:dropDownList>${items.map(t => `<w:listItem w:displayText="${esc(t)}" w:value="${esc(t)}"/>`).join('')}</w:dropDownList></w:sdtPr><w:sdtContent>${run(tail(now))}</w:sdtContent></w:sdt>` });
       return;
     }
     // 元の幅に近い長さまで全角の空白で埋める
     const val = el.value || hint, em = p.size / 2 / 0.75, len = [...val].reduce((a, c) => a + (c.charCodeAt(0) < 256 ? 0.55 : 1), 0);
     const want = Math.min(rect.width * S, x.width / PX * 0.9) / em;
-    st.runs.push({ xml: run(val + '\u3000'.repeat(Math.max(val ? 0 : 3, Math.round(want - len)))) });
+    st.runs.push({ xml: run(tail(val + '\u3000'.repeat(Math.max(val ? 0 : 3, Math.round(want - len))))) });
+  }
+
+  function addExtra(el, which, x, st) {
+    const e = extra.get(el)?.[which]; if (!e) return;
+    const y = { ...x }, bg = opt.look && over(e.c.backgroundColor, x.rbg || x.bg); if (bg && bg !== x.bg) y.rbg = bg;
+    if (e.block) flush(st);
+    const t = e.c.textTransform === 'uppercase' ? e.t.toUpperCase() : e.t;
+    st.runs.push({ text: t, pre: /^(pre|pre-wrap|pre-line|break-spaces)$/.test(e.c.whiteSpace), p: props(el, y, e.c), link: x.link, lead: e.lead && el });
+    if (e.block) flush(st);
   }
 
   const bodyLen = root.textContent.length || 1;
-  const SKIP = /^(style|title|head|area|map|param|track|datalist|rp|optgroup|option|canvas|dialog)$/;
+  const SKIP = /^(style|title|head|area|map|param|track|datalist|rp|optgroup|option|dialog)$/;
   async function walk(node, x, st) {
     if (node.nodeType === 3) {
       const e = node.parentElement, ws = css(e).whiteSpace, keepAll = /^(pre|pre-wrap|break-spaces)$/.test(ws);
@@ -652,9 +765,15 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
       if (block && num(c.marginLeft) > 8 && Math.abs(num(c.marginLeft) - num(c.marginRight)) < 2) { const b = st.blk; st.blk = { ...b, align: 'center', first: 0 }; await image(el, x, st); flush(st); st.blk = b; return; }
       await image(el, x, st); if (block) flush(st); return;
     }
+    if (el.hasAttribute('data-h2w-embed')) {
+      const b = el.getBoundingClientRect(), name = el.getAttribute('data-h2w-name'), url = el.getAttribute('data-h2w-url');
+      if (b.width <= 2 || b.height <= 2 || c.visibility === 'hidden' || c.opacity === '0') return;   // 計測用などの見えない枠
+      warn.embed++;
+      st.runs.push({ text: `［${el.getAttribute('data-h2w-embed')}${name ? '：' + name : ''}］`, p: props(el, x), link: url ? linkTo(url) : x.link }); return;
+    }
     if (/^(input|select|textarea|button)$/.test(tag)) return field(el, x, st);
     // 画像やCSSだけで描かれたボタンやリンクは、説明の文字があれば名前を残す
-    if ((el.hasAttribute('onclick') || tag === 'a' && el.hasAttribute('href') || el.getAttribute('role') === 'button') && !el.textContent.trim() && !el.querySelector('img,svg,input,button,select,textarea')) return button(el, x, st, '');
+    if ((el.hasAttribute('onclick') || tag === 'a' && el.hasAttribute('href') || el.getAttribute('role') === 'button') && !el.textContent.trim() && !el.querySelector('img,svg,input,button,select,textarea,[data-h2w-embed]') && ![el, ...el.querySelectorAll('*')].some(e => extra.has(e))) return button(el, x, st, '');
     if (tag === 'hr') {
       flush(st); st.pend = Math.max(st.pend, tw(c.marginTop));
       const col = opt.look && (border(c, 'Top') || border(c, 'Bottom'))?.color || opt.look && over(c.backgroundColor, 'FFFFFF') || 'A0A0A0';
@@ -670,7 +789,9 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
     if (!block) {
       if (c.verticalAlign === 'super' || c.verticalAlign === 'sub') { y.va = c.verticalAlign + 'script'; y.vaPx = x.vaPx || num(css(el.parentElement).fontSize); }
       const bg = opt.look && over(c.backgroundColor, x.rbg || x.bg); if (bg && bg !== x.bg) y.rbg = bg;
+      addExtra(el, 'before', y, st);
       for (const k of el.childNodes) await walk(k, y, st);
+      addExtra(el, 'after', y, st);
       return;
     }
 
@@ -718,7 +839,10 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
 
     if (el !== root && tag !== 'td' && tag !== 'th') st.pend = Math.max(st.pend, tw(c.marginTop));
     const prev = st.blk; st.blk = y;
+    addExtra(el, 'before', y, st);
     for (const k of el.childNodes) await walk(k, y, st);
+    addExtra(el, 'after', y, st);
+    for (const r of st.runs) if (r.lead === el) r.lead = null;
     flush(st); st.blk = prev;
     if (el !== root && tag !== 'td' && tag !== 'th') st.pend = Math.max(st.pend, tw(c.marginBottom));
     if (/^(page|always)$/.test(c.breakAfter) && prev) { let n = prev; n.brk = { used: false }; }
@@ -781,6 +905,7 @@ async function run(files) {
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = f.file.name.replace(/\.[^.]+$/, '') + '.docx'; a.textContent = a.download;
         li.append(a, ' に変換しました');
         if (warn.img) line(li, `画像${warn.img}点を取り込めず、位置だけ文字で残しました。画像ファイルをHTMLと一緒に入れると取り込めます（Web上の画像は、通信しないため取り込みません）。`, 'warn');
+        if (warn.embed) line(li, `動画、地図、グラフなど${warn.embed}点は取り込めないため、位置だけ文字で残しました。`, 'warn');
         if (warn.css) line(li, `CSSファイル${warn.css}点が見つからず、見た目の一部が反映されていません。`, 'warn');
         a.click();
       } catch (e) { console.error(e); li.replaceChildren(); line(li, `${f.path} を変換できませんでした（${e.message || e}）`, 'err'); }
