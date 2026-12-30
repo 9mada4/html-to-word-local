@@ -56,7 +56,8 @@ iframe.work { position: absolute; left: -99999px; top: 0; height: 1000px; border
     <select id="font"><option value="">自動（明朝かゴシックかをHTMLに合わせる）</option><option>游明朝</option><option>游ゴシック</option><option>ＭＳ 明朝</option><option>ＭＳ ゴシック</option><option>メイリオ</option><option>ヒラギノ明朝 ProN</option><option>ヒラギノ角ゴ ProN</option></select></label>
   <label class="sel">本文の文字サイズ
     <select id="size"><option value="10">10 pt</option><option value="10.5" selected>10.5 pt</option><option value="11">11 pt</option><option value="12">12 pt</option><option value="0">HTMLのまま</option></select></label>
-  <label class="chk"><input type="checkbox" id="look" checked><span>色、背景、文字サイズの違いを引き継ぐ（外すと見出しや表の構造だけを残した素朴な文書になります）</span></label>
+  <label class="chk"><input type="checkbox" id="look" checked><span>色、背景、罫線の色を引き継ぐ（外すと見出しや表の構造だけを残した素朴な文書になります）</span></label>
+  <label class="chk"><input type="checkbox" id="unify" checked><span>文字サイズを統一する（本文は上で選んだサイズにそろえ、見出しだけ少し大きくします。外すとHTMLの大小の違いを引き継ぎます）</span></label>
   <label class="chk"><input type="checkbox" id="mainOnly"><span>本文だけを変換する（main や article の外側にあるメニューなどを除きます）</span></label>
 </fieldset>
 <ul id="results" aria-live="polite"></ul>
@@ -311,21 +312,21 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
 
   const rels = [], media = [], nums = [], mediaBySrc = new Map(), linkIds = new Map();
   const addRel = (type, target, ext) => { rels.push(`<Relationship Id="rId${rels.length + 10}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${esc(target)}"${ext ? ' TargetMode="External"' : ''}/>`); return `rId${rels.length + 9}`; };
-  const marks = new Map(); let markNo = 0, drawNo = 0;
+  const marks = new Map(); let markNo = 0, drawNo = 0, sdtNo = 1000;
   doc.querySelectorAll('a[href^="#"]').forEach(a => {
     let id = a.getAttribute('href').slice(1); try { id = decodeURIComponent(id); } catch { /* そのまま */ }
     if (id && (doc.getElementById(id) || doc.getElementsByName(id)[0]) && !marks.has(id)) marks.set(id, `bm${marks.size + 1}`);
   });
 
   const NORMAL = { size: half(bodyPx), font: mainFont, color: null };
-  const PLAIN_H = [32, 28, 24, 22, 21, 21];
+  const PLAIN_H = [32, 28, 24, 22, 21, 21], plainH = i => Math.round(PLAIN_H[i - 1] * NORMAL.size / 21);
   const styleBase = { Normal: NORMAL, Code: { ...NORMAL, font: 'mono' }, Caption: NORMAL };
   const headBefore = {};
   for (let i = 1; i <= 6; i++) {
     const h = [...root.querySelectorAll('h' + i)].find(e => css(e).display !== 'none'), c = h && css(h);
     styleBase['Heading' + i] = c && opt.look
-      ? { b: +c.fontWeight >= 600, i: c.fontStyle !== 'normal', size: half(num(c.fontSize)), font: fontOf(fontClass(c.fontFamily)), color: textColor(c.color, 'FFFFFF') }
-      : { b: true, size: Math.round(PLAIN_H[i - 1] * NORMAL.size / 21), font: mainFont, color: null };
+      ? { b: +c.fontWeight >= 600, i: c.fontStyle !== 'normal', size: opt.unify ? plainH(i) : half(num(c.fontSize)), font: fontOf(fontClass(c.fontFamily)), color: textColor(c.color, 'FFFFFF') }
+      : { b: true, size: plainH(i), font: mainFont, color: null };
     headBefore['Heading' + i] = c ? tw(c.marginTop) : 240;
   }
   function textColor(v, bg) {
@@ -357,7 +358,7 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
       return { ...p, size: base.size, color: base.color };
     }
     const bg = x.rbg || x.bg;
-    return { ...p, size: half(x.vaPx || num(c.fontSize)), color: textColor(c.color, bg), bg: x.rbg };
+    return { ...p, size: opt.unify ? base.size : half(x.vaPx || num(c.fontSize)), color: textColor(c.color, bg), bg: x.rbg };
   }
 
   /* --- 段落の組み立て --- */
@@ -566,8 +567,58 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
     if (cap && capBottom) await walk(cap, x, st);
   }
 
+  // ボタンはWordでは動かないが、どこに何があったか分かるように、灰色の枠と名前で残す
+  function button(el, x, st, fallback) {
+    const alt = [...el.querySelectorAll('img[alt]')].map(i => i.alt).join(' '), attr = n => el.getAttribute(n);
+    const name = [el.localName === 'input' ? attr('value') : el.innerText, attr('alt'), alt, attr('aria-label'), attr('title'), fallback].map(t => (t || '').replace(/\s+/g, ' ').trim()).find(Boolean);
+    if (!name) return;
+    const base = styleBase[x.style], p = { ...props(el, { ...x, u: false, s: false, va: null, link: null }), color: null, bg: 'E6E6E6' };
+    const pr = rPr(p, { ...base, color: null }).replace('<w:shd ', '<w:bdr w:val="single" w:sz="6" w:space="0" w:color="808080"/><w:shd ');
+    // ボタンが隣り合うと枠がつながるので、間に空白を置く
+    if (st.runs[st.runs.length - 1]?.button) st.runs.push({ xml: '<w:r><w:t xml:space="preserve"> </w:t></w:r>' });
+    st.runs.push({ button: true, xml: `<w:r>${pr}<w:t xml:space="preserve">\u00a0${esc(name)}\u00a0</w:t></w:r>` });
+  }
+
+  /* --- フォームの入力欄。空でも、書き込める枠として残す --- */
+  function field(el, x, st) {
+    const tag = el.localName, type = tag === 'input' ? el.type : tag;
+    if (/^(hidden|range|color)$/.test(type)) return;
+    if (tag === 'button' || /^(submit|button|reset|image)$/.test(type)) return button(el, x, st, { submit: '送信', reset: 'リセット', image: '送信' }[type] || '');
+    const p = props(el, x), put = t => st.runs.push({ text: t, pre: true, p });
+    if (type === 'checkbox') return put(el.checked ? '☑' : '☐');
+    if (type === 'radio') return put(el.checked ? '●' : '○');
+    const rect = el.getBoundingClientRect(), pr = rPr(p, styleBase[x.style]), hint = el.getAttribute('placeholder') || '';
+    if (tag === 'textarea') {
+      flush(st);
+      const room = el.parentElement.clientWidth, avail = x.width - 20;
+      const w = Math.round(rect.width > room * 0.9 ? avail : Math.min(avail, Math.max(1500, rect.width * PX))), h = Math.round(Math.min(9000, Math.max(rect.height * PX, el.rows * 300)));
+      const text = (el.value || hint).split('\n').map(t => `<w:p>${t ? `<w:r>${pr}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>` : ''}</w:p>`).join('');
+      const line = { val: 'single', sz: 4, color: '808080' };
+      // 直前が表だとつながってしまうので、間に段落を置く
+      const l = st.out[st.out.length - 1], carry = st.runs; st.runs = [];
+      if (!l || l.table || carry.length || x.li && !x.li.used) addPara(st, { ...x, shade: null, box: null }, carry); else l.after = st.pend;
+      st.pend = 0;
+      st.out.push({ table: `<w:tbl><w:tblPr><w:tblW w:w="${w}" w:type="dxa"/>${x.left ? `<w:tblInd w:w="${x.left}" w:type="dxa"/>` : ''}<w:tblBorders>${['top', 'left', 'bottom', 'right'].map(k => bdr(k, line, 0)).join('')}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="${w}"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="${h}" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${text}</w:tc></w:tr></w:tbl>` });
+      return;
+    }
+    const frame = '<w:bdr w:val="single" w:sz="4" w:space="0" w:color="808080"/>';
+    const inner = pr.replace(/^<w:rPr>|<\/w:rPr>$/g, ''), at = inner.search(/<w:(shd|vertAlign) /);
+    const rp = `<w:rPr>${at < 0 ? inner + frame : inner.slice(0, at) + frame + inner.slice(at)}</w:rPr>`;
+    const run = t => `<w:r>${rp}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
+    if (tag === 'select') {              // Wordでも選べるドロップダウンにする
+      const seen = new Set(), items = [...el.options].map(o => o.text.trim()).filter(t => t && !seen.has(t) && seen.add(t));
+      const now = [...el.selectedOptions].map(o => o.text.trim()).join('、') || '\u3000\u3000\u3000';
+      st.runs.push({ xml: `<w:sdt><w:sdtPr><w:id w:val="${++sdtNo}"/><w:dropDownList>${items.map(t => `<w:listItem w:displayText="${esc(t)}" w:value="${esc(t)}"/>`).join('')}</w:dropDownList></w:sdtPr><w:sdtContent>${run(now)}</w:sdtContent></w:sdt>` });
+      return;
+    }
+    // 元の幅に近い長さまで全角の空白で埋める
+    const val = el.value || hint, em = p.size / 2 / 0.75, len = [...val].reduce((a, c) => a + (c.charCodeAt(0) < 256 ? 0.55 : 1), 0);
+    const want = Math.min(rect.width * S, x.width / PX * 0.9) / em;
+    st.runs.push({ xml: run(val + '\u3000'.repeat(Math.max(val ? 0 : 3, Math.round(want - len)))) });
+  }
+
   const bodyLen = root.textContent.length || 1;
-  const SKIP = /^(style|title|head|area|map|param|track|datalist|button|rp|optgroup|option|canvas|dialog)$/;
+  const SKIP = /^(style|title|head|area|map|param|track|datalist|rp|optgroup|option|canvas|dialog)$/;
   async function walk(node, x, st) {
     if (node.nodeType === 3) {
       const e = node.parentElement, ws = css(e).whiteSpace, keepAll = /^(pre|pre-wrap|break-spaces)$/.test(ws);
@@ -601,10 +652,9 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
       if (block && num(c.marginLeft) > 8 && Math.abs(num(c.marginLeft) - num(c.marginRight)) < 2) { const b = st.blk; st.blk = { ...b, align: 'center', first: 0 }; await image(el, x, st); flush(st); st.blk = b; return; }
       await image(el, x, st); if (block) flush(st); return;
     }
-    if (/^(input|select|textarea)$/.test(tag)) {
-      const t = tag === 'select' ? [...el.selectedOptions].map(o => o.text).join('、') : el.type === 'checkbox' ? (el.checked ? '☑' : '☐') : el.type === 'radio' ? (el.checked ? '◉' : '○') : /^(hidden|submit|button|reset|image|file|password)$/.test(el.type) ? '' : el.value;
-      if (t) st.runs.push({ text: t, pre: true, p: props(el, x) }); return;
-    }
+    if (/^(input|select|textarea|button)$/.test(tag)) return field(el, x, st);
+    // 画像やCSSだけで描かれたボタンやリンクは、説明の文字があれば名前を残す
+    if ((el.hasAttribute('onclick') || tag === 'a' && el.hasAttribute('href') || el.getAttribute('role') === 'button') && !el.textContent.trim() && !el.querySelector('img,svg,input,button,select,textarea')) return button(el, x, st, '');
     if (tag === 'hr') {
       flush(st); st.pend = Math.max(st.pend, tw(c.marginTop));
       const col = opt.look && (border(c, 'Top') || border(c, 'Bottom'))?.color || opt.look && over(c.backgroundColor, 'FFFFFF') || 'A0A0A0';
@@ -711,7 +761,7 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
 
 /* ===== 画面 ===== */
 const $ = id => document.getElementById(id), isHtml = p => /\.(x?html?|xht)$/i.test(p);
-const options = () => ({ paper: $('paper').value, font: $('font').value, size: +$('size').value, look: $('look').checked, mainOnly: $('mainOnly').checked });
+const options = () => ({ paper: $('paper').value, font: $('font').value, size: +$('size').value, look: $('look').checked, unify: $('unify').checked, mainOnly: $('mainOnly').checked });
 let busy = false;
 async function run(files) {
   if (busy) return; busy = true;
