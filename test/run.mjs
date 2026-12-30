@@ -91,6 +91,10 @@ const tests = {
     const r = await convert(write('wide.html', `<meta charset=utf-8><style>.sp{display:none}@media(max-width:800px){.pc{display:none}.sp{display:block}}@supports(display:block){@media(min-width:1000px){.nest{display:none}}}@media print{.pc{display:none}}</style><style media="(max-width:700px)">.pc{display:none}</style><p class=pc>広い画面の文</p><p class=sp>狭い画面の文</p><p class=nest>入れ子の文</p>`));
     assert.match(r.text, /広い画面の文/); assert.doesNotMatch(r.text, /狭い画面の文|入れ子の文/);
   },
+  async '見えないメニューのアイコンと文字を残さない'() {
+    const r = await convert(write('hidden.html', '<meta charset=utf-8><p>見える文</p><div style="visibility:hidden;background:#000"><a href="https://example.com/"><svg width=16 height=16><path d="M0 0h16v16z"/></svg></a><div>隠れた文<b>隠れた太字</b></div><p style="visibility:visible">中で見える文</p></div>'));
+    assert.match(r.text, /見える文/); assert.match(r.text, /中で見える文/); assert.doesNotMatch(r.text, /隠れた/); assert.doesNotMatch(r.doc, /<w:drawing>/);
+  },
   async '空のファイル'() { await convert(write('empty.html', '')); }
 };
 let failed = 0;

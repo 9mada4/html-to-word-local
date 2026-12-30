@@ -734,7 +734,8 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
   const SKIP = /^(style|title|head|area|map|param|track|datalist|rp|optgroup|option|dialog)$/;
   async function walk(node, x, st) {
     if (node.nodeType === 3) {
-      const e = node.parentElement, ws = css(e).whiteSpace, keepAll = /^(pre|pre-wrap|break-spaces)$/.test(ws);
+      const e = node.parentElement; if (css(e).visibility === 'hidden') return;
+      const ws = css(e).whiteSpace, keepAll = /^(pre|pre-wrap|break-spaces)$/.test(ws);
       let t = node.data; const tt = css(e).textTransform;
       if (tt === 'uppercase') t = t.toUpperCase(); else if (tt === 'lowercase') t = t.toLowerCase();
       if (ws === 'pre-line') t.split('\n').forEach((s, i) => { if (i) st.runs.push({ br: true, p: props(e, x) }); if (s) st.runs.push({ text: s, p: props(e, x), link: x.link }); });
@@ -756,7 +757,7 @@ async function build(doc, win, src, opt, warn, pw, ph, cw) {
       return;
     }
     mark(el, st);
-    if (c.visibility === 'hidden' && !el.children.length) return;
+    if (c.visibility === 'hidden' && (!el.children.length || /^(svg|button|select|ruby)$/.test(tag))) return;   // 閉じたメニューの中のアイコンなど
     if (tag === 'br') { st.runs.push({ br: true, p: props(el, x) }); return; }
     if (tag === 'wbr') return;
     if (tag === 'ruby') return ruby(el, x, st);
