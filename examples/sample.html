@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>変換サンプル</title><link rel="stylesheet" href="sample.css"></head>
+<body><div class="page">
+<h1 id="top">変換サンプル</h1>
+<p>これは<strong>太字</strong>、<em>斜体</em>、<u>下線</u>、<del>取り消し線</del>、<span style="color:#c00">赤い文字</span>、<mark>マーカー</mark>、<code>code</code>を含む
+段落です。日本語の文の途中で改行しても
+余分な空白は入りません。English words
+keep their spaces.</p>
+<p>水はH<sub>2</sub>O、面積はm<sup>2</sup>です。<ruby>漢字<rt>かんじ</rt></ruby>にふりがなを付けられます。<a href="https://example.com/">外部リンク</a>と<a href="#table">文書内リンク</a>もあります。</p>
+<h2>箇条書き</h2>
+<ul><li>項目1<ul><li>入れ子の項目</li><li>入れ子の項目<ol><li>三段目</li></ol></li></ul></li><li><p>段落を含む項目</p><p>同じ項目の2段落目</p></li></ul>
+<ol start="3"><li>3から始まる番号</li><li>次の番号</li></ol>
+<ol type="a"><li>英字の番号</li><li>次の番号</li></ol>
+<h2 id="table">表</h2>
+<table class="data"><caption>表1　結合のある表</caption>
+<thead><tr><th rowspan="2">品名</th><th colspan="2">数量</th></tr><tr><th>4月</th><th>5月</th></tr></thead>
+<tbody><tr><td>りんご</td><td style="text-align:right">120</td><td style="text-align:right">98</td></tr><tr><td rowspan="2">みかん</td><td style="text-align:right">45</td><td style="text-align:right">60</td></tr><tr><td colspan="2" style="background:#e8f3ec;text-align:center">来月から追加</td></tr></tbody></table>
+<h2>図</h2>
+<figure style="text-align:center"><img src="figure.svg" alt="HTMLからWordへの矢印"><figcaption>図1　SVGの図</figcaption></figure>
+<h2>引用、囲み、コード</h2>
+<blockquote>引用した文です。</blockquote>
+<div class="note"><strong>注意</strong><p>囲みの中の段落です。</p></div>
+<pre><code>function hello() {
+  return "こんにちは";
+}</code></pre>
+<h2>数式</h2>
+<p>文中の数式 <math><msup><mi>a</mi><mn>2</mn></msup><mo>+</mo><msup><mi>b</mi><mn>2</mn></msup><mo>=</mo><msup><mi>c</mi><mn>2</mn></msup></math> と、別行の数式です。</p>
+<math display="block"><mi>x</mi><mo>=</mo><mfrac><mrow><mo>−</mo><mi>b</mi><mo>±</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>−</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac><mo>,</mo><munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>k</mi></math>
+<hr>
+<div class="indent"><p>字下げした段落です。長い文章では、二行目以降が左端にそろうことを確かめるために、もう少しだけ文字を続けて書いておきます。これで二行になるはずです。</p><p>次の段落です。</p></div>
+<p class="hidden">この段落は表示されません。</p>
+</div></body></html>

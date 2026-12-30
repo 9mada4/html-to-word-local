@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信を禁止する指定。変換する内容が外部へ送られることはない。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTMLをWordに変換</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f7f5; --card: #fff; --ink: #1d2420; --sub: #5b655f; --line: #cfd6d1; --accent: #1f6b4a; --on: #fff; --warn: #8a5300; --err: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg: #161a18; --card: #1f2522; --ink: #e8ece9; --sub: #a3aea7; --line: #3a443e; --accent: #7cc9a3; --on: #10221a; --warn: #e8b364; --err: #ff9a90; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.7 system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 40px 20px 64px; }
+h1 { font-size: 1.6rem; line-height: 1.3; margin: 0 0 4px; }
+.lead { margin: 0 0 24px; color: var(--sub); }
+#drop { border: 2px dashed var(--line); border-radius: 12px; background: var(--card); padding: 36px 20px; text-align: center; }
+#drop.over { border-color: var(--accent); }
+#drop p { margin: 0 0 16px; }
+#drop .hint { margin: 16px 0 0; font-size: .875rem; color: var(--sub); }
+button { font: inherit; padding: 8px 18px; border-radius: 8px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; margin: 0 4px 8px; }
+button.main { background: var(--accent); color: var(--on); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+fieldset { border: 0; padding: 0; margin: 28px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 20px; }
+legend { font-weight: 600; padding: 0; margin-bottom: 8px; }
+label { font-size: .9rem; }
+label.sel { display: grid; gap: 4px; }
+select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--ink); width: 100%; }
+label.chk { grid-column: 1 / -1; display: flex; gap: 8px; align-items: flex-start; }
+label.chk input { margin-top: .45em; }
+#results { list-style: none; padding: 0; margin: 28px 0 0; }
+#results li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; overflow-wrap: anywhere; }
+#results a { color: var(--accent); font-weight: 600; }
+#results .warn { color: var(--warn); font-size: .875rem; }
+#results .err { color: var(--err); }
+iframe.work { position: absolute; left: -99999px; top: 0; height: 1000px; border: 0; visibility: visible; }
+</style>
+</head>
+<body>
+<main>
+<h1>HTMLをWordに変換</h1>
+<p class="lead">変換はこのブラウザの中だけで行われます。ファイルの内容は外部に送信されません。</p>
+<div id="drop">
+  <p>HTMLファイルをここにドロップ</p>
+  <button type="button" class="main" id="pickFiles">ファイルを選ぶ</button>
+  <button type="button" id="pickFolder">フォルダを選ぶ</button>
+  <p class="hint">画像やCSSが別ファイルのときは、HTMLと一緒に、またはフォルダごと入れてください。</p>
+  <input type="file" id="files" multiple hidden>
+  <input type="file" id="folder" webkitdirectory hidden>
+</div>
+<fieldset>
+  <legend>設定</legend>
+  <label class="sel">用紙
+    <select id="paper"><option value="A4">A4</option><option value="A4L">A4 横</option><option value="B5">B5</option><option value="A3L">A3 横</option><option value="Letter">レター</option></select></label>
+  <label class="sel">本文のフォント
+    <select id="font"><option value="">自動（明朝かゴシックかをHTMLに合わせる）</option><option>游明朝</option><option>游ゴシック</option><option>ＭＳ 明朝</option><option>ＭＳ ゴシック</option><option>メイリオ</option><option>ヒラギノ明朝 ProN</option><option>ヒラギノ角ゴ ProN</option></select></label>
+  <label class="sel">本文の文字サイズ
+    <select id="size"><option value="10">10 pt</option><option value="10.5" selected>10.5 pt</option><option value="11">11 pt</option><option value="12">12 pt</option><option value="0">HTMLのまま</option></select></label>
+  <label class="chk"><input type="checkbox" id="look" checked><span>色、背景、文字サイズの違いを引き継ぐ（外すと見出しや表の構造だけを残した素朴な文書になります）</span></label>
+  <label class="chk"><input type="checkbox" id="mainOnly"><span>本文だけを変換する（main や article の外側にあるメニューなどを除きます）</span></label>
+</fieldset>
+<ul id="results" aria-live="polite"></ul>
+</main>
+
+<script>
+'use strict';
+/* ===== 小さな道具 ===== */
+const esc = s => String(s)
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '')
+  .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const PX = 15;                       // 1px = 15twip
+const num = v => parseFloat(v) || 0;
+const CJK = /[\u2e80-\u303f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+
+const CRC = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+function crc32(b) { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return ~c >>> 0; }
+
+async function zip(files) {
+  const parts = [], central = []; let pos = 0;
+  for (const [name, data] of files) {
+    const nm = new TextEncoder().encode(name), raw = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    let body = raw, method = 0;
+    if (typeof CompressionStream !== 'undefined') try {
+      const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+      if (z.length < raw.length) { body = z; method = 8; }
+    } catch { /* 非対応なら無圧縮 */ }
+    const h = new DataView(new ArrayBuffer(26));
+    h.setUint16(0, 20, true); h.setUint16(2, 0x800, true); h.setUint16(4, method, true);
+    h.setUint16(6, 0, true); h.setUint16(8, 0x21, true); h.setUint32(10, crc32(raw), true);
+    h.setUint32(14, body.length, true); h.setUint32(18, raw.length, true); h.setUint16(22, nm.length, true);
+    const head = new Uint8Array(h.buffer);
+    parts.push(Uint8Array.of(80, 75, 3, 4), head, nm, body);
+    const tail = new DataView(new ArrayBuffer(14)); tail.setUint32(10, pos, true);
+    central.push(Uint8Array.of(80, 75, 1, 2, 20, 0), head, new Uint8Array(tail.buffer), nm);
+    pos += 30 + nm.length + body.length;
+  }
+  const size = central.reduce((a, b) => a + b.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, size, true); e.setUint32(16, pos, true);
+  return new Blob([...parts, ...central, e.buffer], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+}
+
+/* ===== 読み込み ===== */
+function decodeText(bytes) {
+  const attempt = (enc, fatal = true) => { try { return new TextDecoder(enc, { fatal }).decode(bytes); } catch { return null; } };
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return attempt('utf-16le', false);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return attempt('utf-16be', false);
+  if (bytes[0] === 0xef && bytes[1] === 0xbb) return attempt('utf-8', false);
+  const top = new TextDecoder('latin1').decode(bytes.subarray(0, 4096));
+  const said = (/(?:charset|encoding)\s*=\s*["']?\s*([\w-]+)/i.exec(top) || [])[1];
+  if (/\x1b\$[@B]/.test(top)) return attempt('iso-2022-jp', false);
+  // 宣言が実際と違うファイルもあるので、読めなければ次の候補を試す
+  for (const enc of [said, 'utf-8', 'shift_jis', 'euc-jp']) { const t = enc && attempt(enc); if (t != null) return t; }
+  return attempt(said || 'utf-8', false) ?? attempt('utf-8', false);
+}
+
+const cleanPath = p => {
+  const out = [];
+  for (const s of p.split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); }
+  return out.join('/').normalize('NFC').toLowerCase();
+};
+function makeFinder(files, htmlPath) {
+  const map = new Map(files.map(f => [cleanPath(f.path), f.file])), dir = htmlPath.replace(/[^/]*$/, '');
+  return url => {
+    if (/^(?:https?:)?\/\//i.test(url)) return null;
+    let p = url.replace(/[?#].*$/, '').replace(/^file:\/+/i, '');
+    try { p = decodeURIComponent(p); } catch { /* そのまま */ }
+    if (!p) return null;
+    const full = cleanPath(dir + p);
+    if (map.has(full)) return map.get(full);
+    // フォルダなしで選ばれた場合は、同名のファイルが1つだけなら使う
+    const base = cleanPath(p).split('/').pop(), hits = [...map].filter(([k]) => k.split('/').pop() === base);
+    return hits.length === 1 ? hits[0][1] : null;
+  };
+}
+const readBytes = async f => new Uint8Array(await f.arrayBuffer());
+const toDataURL = (blob, type) => new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ng(r.error); r.readAsDataURL(type ? blob.slice(0, blob.size, type) : blob); });
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', svg: 'image/svg+xml', webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon' };
+
+async function prepare(html, find, warn) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const saved = (/<!--\s*saved from url=\(\d+\)(\S+)/i.exec(html) || [])[1];
+  let base = null;
+  try { base = new URL(doc.querySelector('base[href]')?.getAttribute('href') || saved); if (!/^https?:$/.test(base.protocol)) base = null; } catch { base = null; }
+  for (const l of doc.querySelectorAll('link[rel~="stylesheet" i][href]')) {
+    if (/alternate/i.test(l.rel)) continue;
+    const f = find(l.getAttribute('href'));
+    const bytes = f && await readBytes(f).catch(() => null);   // 読めない付属ファイルがあっても変換は続ける
+    if (!bytes) { warn.css++; continue; }
+    const s = doc.createElement('style');
+    s.textContent = decodeText(bytes).replace(/<\/style/gi, '');
+    if (l.media) s.media = l.media;
+    l.replaceWith(s);
+  }
+  doc.querySelectorAll('script,noscript,template,iframe,frame,object,embed,link,base,meta,source,video,audio').forEach(e => e.remove());
+  doc.querySelectorAll('details').forEach(d => { d.open = true; });
+  for (const img of doc.querySelectorAll('img')) {
+    img.removeAttribute('srcset'); img.removeAttribute('loading');
+    let done = false;
+    for (const src of [img.getAttribute('data-src'), img.getAttribute('data-original'), img.getAttribute('src')]) {
+      if (!src) continue;
+      if (/^data:image\//i.test(src)) { img.setAttribute('src', src); done = true; break; }
+      const f = find(src);
+      const data = f && await toDataURL(f, f.type || MIME[f.name.split('.').pop().toLowerCase()] || 'image/png').catch(() => null);
+      if (data) { img.setAttribute('src', data); done = true; break; }
+    }
+    if (!done) { img.setAttribute('data-h2w-missing', ''); img.removeAttribute('src'); }
+  }
+  const st = doc.createElement('style');
+  st.textContent = 'html,body{margin:0!important;padding:0!important;max-width:none!important;width:auto!important;height:auto!important}*{animation:none!important;transition:none!important}';
+  doc.head.append(st);
+  return { html: (doc.compatMode === 'CSS1Compat' ? '<!DOCTYPE html>' : '') + doc.documentElement.outerHTML, base, title: doc.title.trim(), lang: doc.documentElement.lang };
+}
+
+/* ===== 色と画像 ===== */
+const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+const c2d = cv.getContext('2d', { willReadFrequently: true });
+const colorCache = new Map();
+function rgba(css) {
+  if (!colorCache.has(css)) {
+    c2d.clearRect(0, 0, 1, 1); c2d.fillStyle = 'rgba(0,0,0,0)'; c2d.fillStyle = css; c2d.fillRect(0, 0, 1, 1);
+    const d = c2d.getImageData(0, 0, 1, 1).data; colorCache.set(css, [d[0], d[1], d[2], d[3] / 255]);
+  }
+  return colorCache.get(css);
+}
+const hex = c => c.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+const unhex = h => [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16));
+function over(css, under) { const c = rgba(css); if (c[3] < 0.02) return null; const u = unhex(under || 'FFFFFF'); return hex([0, 1, 2].map(i => c[i] * c[3] + u[i] * (1 - c[3]))); }
+const lum = h => { const [r, g, b] = unhex(h).map(v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+
+function imageType(b) {
+  if (b[0] === 0x89 && b[1] === 0x50) return 'png';
+  if (b[0] === 0xff && b[1] === 0xd8) return 'jpeg';
+  if (b[0] === 0x47 && b[1] === 0x49) return 'gif';
+  return null;
+}
+function dataBytes(url) {
+  const i = url.indexOf(','), body = url.slice(i + 1);
+  if (/;base64/i.test(url.slice(0, i))) return Uint8Array.from(atob(decodeURIComponent(body).replace(/\s/g, '')), c => c.charCodeAt(0));
+  return new TextEncoder().encode(decodeURIComponent(body));
+}
+// WebPやSVGなど、Wordが確実に読めない形式はPNGにする
+async function toPNG(src, w, h) {
+  const im = new Image(); im.src = src; await im.decode();
+  const k = Math.min(1, 4000 / Math.max(w, h)), c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  return dataBytes(c.toDataURL('image/png'));
+}
+
+/* ===== 数式（MathML → Wordの数式） ===== */
+const mr = (t, plain) => t ? `<m:r>${plain ? '<m:rPr><m:nor/></m:rPr>' : ''}<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t xml:space="preserve">${esc(t)}</m:t></m:r>` : '';
+const NARY = /^[∑∏∐∫∬∭∮⋃⋂⋁⋀]$/;
+const ACC = { '^': '\u0302', 'ˆ': '\u0302', '~': '\u0303', '˜': '\u0303', '¯': '\u0305', '‾': '\u0305', '→': '\u20d7', '⃗': '\u20d7', '˙': '\u0307', '.': '\u0307', '¨': '\u0308' };
+const txt = e => e.textContent.replace(/\s+/g, ' ').trim();
+const mel = (n, s) => `<m:${n}>${s}</m:${n}>`;
+function mathRow(kids) {
+  let s = '';
+  for (let i = 0; i < kids.length; i++) {
+    const k = kids[i], n = k.localName, core = /^m(sub|sup|subsup|under|over|underover)$/.test(n) ? k.children[0] : k;
+    if (core && NARY.test(txt(core))) {
+      const lo = /sub|under/.test(n) ? k.children[1] : null, hi = /^m(sup|over)$/.test(n) ? k.children[1] : k.children[2];
+      const body = kids[i + 1] ? mathRow([kids[++i]]) : '';
+      s += `<m:nary><m:naryPr><m:chr m:val="${txt(core)}"/><m:limLoc m:val="${/under|over/.test(n) ? 'undOvr' : 'subSup'}"/><m:subHide m:val="${lo ? 0 : 1}"/><m:supHide m:val="${hi && core !== k ? 0 : 1}"/></m:naryPr>${mel('sub', lo ? math(lo) : '')}${mel('sup', hi && core !== k ? math(hi) : '')}${mel('e', body)}</m:nary>`;
+    } else s += math(k);
+  }
+  return s;
+}
+function math(e) {
+  const k = [...e.children], a = i => k[i] ? math(k[i]) : '';
+  switch (e.localName) {
+    case 'mi': case 'mn': return mr(txt(e), e.localName === 'mi' && (txt(e).length > 1 || e.getAttribute('mathvariant') === 'normal'));
+    case 'mo': return mr(txt(e).replace(/[\u2061-\u2064]/g, ''));
+    case 'mtext': case 'ms': return mr(e.textContent, true);
+    case 'mspace': return num(e.getAttribute('width')) >= 0.5 ? mr('\u2003') : '';
+    case 'annotation': case 'annotation-xml': case 'mphantom': return '';
+    case 'semantics': return a(0);
+    case 'mfrac': return `<m:f>${e.getAttribute('linethickness') && num(e.getAttribute('linethickness')) === 0 ? '<m:fPr><m:type m:val="noBar"/></m:fPr>' : ''}${mel('num', a(0))}${mel('den', a(1))}</m:f>`;
+    case 'msup': return mel('sSup', mel('e', a(0)) + mel('sup', a(1)));
+    case 'msub': return mel('sSub', mel('e', a(0)) + mel('sub', a(1)));
+    case 'msubsup': return mel('sSubSup', mel('e', a(0)) + mel('sub', a(1)) + mel('sup', a(2)));
+    case 'msqrt': return `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/>${mel('e', mathRow(k))}</m:rad>`;
+    case 'mroot': return `<m:rad>${mel('deg', a(1))}${mel('e', a(0))}</m:rad>`;
+    case 'munder': return mel('limLow', mel('e', a(0)) + mel('lim', a(1)));
+    case 'mover': { const c = ACC[k[1] && txt(k[1])]; return c ? `<m:acc><m:accPr><m:chr m:val="${c}"/></m:accPr>${mel('e', a(0))}</m:acc>` : mel('limUpp', mel('e', a(0)) + mel('lim', a(1))); }
+    case 'munderover': return mel('limUpp', mel('e', mel('limLow', mel('e', a(0)) + mel('lim', a(1)))) + mel('lim', a(2)));
+    case 'mtable': {
+      const rows = k.map(r => [...r.children].filter(c => c.localName === 'mtd')), cols = Math.max(1, ...rows.map(r => r.length));
+      return `<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="${cols}"/><m:mcJc m:val="center"/></m:mcPr></m:mc></m:mcs></m:mPr>${rows.map(r => mel('mr', Array.from({ length: cols }, (_, i) => mel('e', r[i] ? mathRow([...r[i].children]) : '')).join(''))).join('')}</m:m>`;
+    }
+    case 'mfenced': return fence(e.getAttribute('open') ?? '(', e.getAttribute('close') ?? ')', k.map((c, i) => (i ? mr(',') : '') + math(c)).join(''));
+    default: {
+      if (!k.length) return mr(txt(e));
+      const f = k[0], l = k[k.length - 1], O = /^[([{|‖⟨⌈⌊]?$/, C = /^[)\]}|‖⟩⌉⌋]?$/;
+      if (k.length > 2 && f.localName === 'mo' && l.localName === 'mo' && O.test(txt(f)) && C.test(txt(l)) && txt(f) + txt(l)) return fence(txt(f), txt(l), mathRow(k.slice(1, -1)));
+      return mathRow(k);
+    }
+  }
+}
+const fence = (o, c, s) => `<m:d><m:dPr><m:begChr m:val="${esc(o)}"/><m:endChr m:val="${esc(c)}"/></m:dPr>${mel('e', s)}</m:d>`;
+
+/* ===== 変換本体 ===== */
+const PAPER = { A4: [11906, 16838], A4L: [16838, 11906], B5: [10319, 14571], A3L: [23811, 16838], Letter: [12240, 15840] };
+const MARGIN = 1418;
+const LISTS = { decimal: 'decimal', 'decimal-leading-zero': 'decimalZero', 'lower-alpha': 'lowerLetter', 'lower-latin': 'lowerLetter', 'upper-alpha': 'upperLetter', 'upper-latin': 'upperLetter', 'lower-roman': 'lowerRoman', 'upper-roman': 'upperRoman', 'cjk-ideographic': 'japaneseCounting', 'cjk-decimal': 'japaneseDigitalTenThousand', 'japanese-informal': 'japaneseCounting', 'japanese-formal': 'japaneseLegal', katakana: 'aiueoFullWidth', hiragana: 'aiueoFullWidth', 'katakana-iroha': 'irohaFullWidth', 'hiragana-iroha': 'irohaFullWidth' };
+function fontClass(css) {
+  for (const f of css.toLowerCase().split(',')) {
+    if (/mono|courier|consol|menlo|code/.test(f)) return 'mono';
+    if (/sans|gothic|ゴシック|角ゴ|arial|helvetica|verdana|tahoma|meiryo|メイリオ|segoe|system-ui|apple-system|roboto|inter|kaku|calibri/.test(f)) return 'sans';
+    if (/serif|mincho|明朝|times|georgia|garamond|cambria|palatino/.test(f)) return 'serif';
+  }
+  return 'sans';
+}
+
+async function convert(html, find, opt) {
+  const warn = { css: 0, img: 0 };
+  const src = await prepare(html, find, warn);
+  const [pw, ph] = PAPER[opt.paper], cw = pw - MARGIN * 2;
+  const frame = document.createElement('iframe');
+  frame.className = 'work'; frame.setAttribute('sandbox', 'allow-same-origin'); frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
+  frame.style.width = Math.round(cw / PX) + 'px';
+  const loaded = new Promise(r => { frame.onload = r; });
+  frame.srcdoc = src.html; document.body.append(frame);
+  try {
+    await loaded;
+    return await build(frame.contentDocument, frame.contentWindow, src, opt, warn, pw, ph, cw);
+  } finally { frame.remove(); }
+}
+
+async function build(doc, win, src, opt, warn, pw, ph, cw) {
+  const css = e => win.getComputedStyle(e), body = doc.body;
+  let root = body;
+  if (opt.mainOnly) {
+    const c = [...doc.querySelectorAll('main,[role=main],article')].sort((a, b) => b.textContent.length - a.textContent.length)[0];
+    if (c) root = c;
+  }
+  // 最も多く使われている文字サイズを本文とみなす
+  const sizes = new Map(), walker = doc.createTreeWalker(root, 4);
+  for (let n; (n = walker.nextNode());) { const l = n.data.trim().length; if (l && !/^(STYLE|TITLE)$/.test(n.parentElement.tagName)) { const s = num(css(n.parentElement).fontSize); sizes.set(s, (sizes.get(s) || 0) + l); } }
+  const bodyPx = [...sizes].sort((a, b) => b[1] - a[1])[0]?.[0] || 16;
+  const S = opt.size ? opt.size / (bodyPx * 0.75) : 1;
+  const half = px => Math.max(8, Math.round(px * 1.5 * S)), tw = v => Math.round(num(v) * PX * S);
+  const bodyFont = fontClass(css(root).fontFamily);
+  const FONT = { serif: '游明朝', sans: '游ゴシック', mono: 'mono' };
+  const fontOf = c => c === 'mono' ? 'mono' : opt.font || FONT[c];
+  const mainFont = fontOf(bodyFont === 'mono' ? 'sans' : bodyFont);
+  const rFonts = f => f === 'mono' ? '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="ＭＳ ゴシック" w:cs="Consolas"/>' : `<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${f}"/>`;
+
+  const rels = [], media = [], nums = [], mediaBySrc = new Map(), linkIds = new Map();
+  const addRel = (type, target, ext) => { rels.push(`<Relationship Id="rId${rels.length + 10}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${esc(target)}"${ext ? ' TargetMode="External"' : ''}/>`); return `rId${rels.length + 9}`; };
+  const marks = new Map(); let markNo = 0, drawNo = 0;
+  doc.querySelectorAll('a[href^="#"]').forEach(a => {
+    let id = a.getAttribute('href').slice(1); try { id = decodeURIComponent(id); } catch { /* そのまま */ }
+    if (id && (doc.getElementById(id) || doc.getElementsByName(id)[0]) && !marks.has(id)) marks.set(id, `bm${marks.size + 1}`);
+  });
+
+  const NORMAL = { size: half(bodyPx), font: mainFont, color: null };
+  const PLAIN_H = [32, 28, 24, 22, 21, 21];
+  const styleBase = { Normal: NORMAL, Code: { ...NORMAL, font: 'mono' }, Caption: NORMAL };
+  const headBefore = {};
+  for (let i = 1; i <= 6; i++) {
+    const h = [...root.querySelectorAll('h' + i)].find(e => css(e).display !== 'none'), c = h && css(h);
+    styleBase['Heading' + i] = c && opt.look
+      ? { b: +c.fontWeight >= 600, i: c.fontStyle !== 'normal', size: half(num(c.fontSize)), font: fontOf(fontClass(c.fontFamily)), color: textColor(c.color, 'FFFFFF') }
+      : { b: true, size: Math.round(PLAIN_H[i - 1] * NORMAL.size / 21), font: mainFont, color: null };
+    headBefore['Heading' + i] = c ? tw(c.marginTop) : 240;
+  }
+  function textColor(v, bg) {
+    const h = over(v, bg);
+    if (!h || h === '000000' && bg === 'FFFFFF') return null;
+    return contrast(h, bg) < 1.5 ? null : h;  // 濃色テーマの白文字などは自動色に戻す
+  }
+
+  function rPr(p, base) {
+    let s = '';
+    if (p.link && !opt.look) s += '<w:rStyle w:val="Hyperlink"/>';
+    if (p.font !== base.font) s += rFonts(p.font);
+    if (!!p.b !== !!base.b) s += p.b ? '<w:b/><w:bCs/>' : '<w:b w:val="0"/><w:bCs w:val="0"/>';
+    if (!!p.i !== !!base.i) s += p.i ? '<w:i/><w:iCs/>' : '<w:i w:val="0"/><w:iCs w:val="0"/>';
+    if (p.s) s += '<w:strike/>';
+    if (p.color !== base.color) s += `<w:color w:val="${p.color || 'auto'}"/>`;
+    if (p.size !== base.size) s += `<w:sz w:val="${p.size}"/><w:szCs w:val="${p.size}"/>`;
+    if (p.u && !(p.link && !opt.look)) s += '<w:u w:val="single"/>';
+    if (p.bg) s += `<w:shd w:val="clear" w:color="auto" w:fill="${p.bg}"/>`;
+    if (p.va) s += `<w:vertAlign w:val="${p.va}"/>`;
+    return s && `<w:rPr>${s}</w:rPr>`;
+  }
+  function props(el, x) {
+    const c = css(el), base = styleBase[x.style];
+    const p = { b: +c.fontWeight >= 600, i: c.fontStyle !== 'normal', u: x.u, s: x.s, va: x.va, link: x.link, font: fontOf(fontClass(c.fontFamily)) };
+    if (!opt.look) {
+      if (x.style.startsWith('Heading')) p.b = base.b;
+      if (p.font !== 'mono') p.font = base.font;
+      return { ...p, size: base.size, color: base.color };
+    }
+    const bg = x.rbg || x.bg;
+    return { ...p, size: half(x.vaPx || num(c.fontSize)), color: textColor(c.color, bg), bg: x.rbg };
+  }
+
+  /* --- 段落の組み立て --- */
+  const newState = (carry = []) => ({ out: [], runs: carry, pend: 0, blk: null });
+  function squeeze(runs) {             // HTMLの空白の規則。日本語どうしの間の改行は空白にしない
+    let prev = '\n';
+    const nextChar = (i, rest) => { const m = /[^ \t\r\n\f]/.exec(rest); if (m) return m[0]; for (let j = i + 1; j < runs.length; j++) { if (runs[j].zero) continue; if (runs[j].text == null) return ''; const n = runs[j].pre ? runs[j].text[0] : (/[^ \t\r\n\f]/.exec(runs[j].text) || [])[0]; if (n) return n; } return ''; };
+    runs.forEach((r, i) => {
+      if (r.zero) return;
+      if (r.text == null) { prev = r.br ? '\n' : 'x'; return; }
+      if (r.pre) { if (r.text) prev = r.text.slice(-1) === '\n' ? '\n' : 'x'; return; }
+      let out = '';
+      r.text.split(/([ \t\r\n\f]+)/).forEach((part, k, arr) => {
+        if (!part) return;
+        if (k % 2 === 0) { out += part; prev = part.slice(-1); return; }
+        if (prev === ' ' || prev === '\n') return;
+        if (/\n/.test(part) && CJK.test(prev) && CJK.test(nextChar(i, arr.slice(k + 1).join('')))) return;
+        out += ' '; prev = ' ';
+      });
+      r.text = out;
+    });
+    for (let i = runs.length - 1; i >= 0; i--) { const r = runs[i]; if (r.zero) continue; if (r.text != null && !r.pre) { r.text = r.text.replace(/ +$/, ''); if (!r.text) continue; } break; }
+    return runs.filter(r => r.text !== '');
+  }
+  function flush(st) {
+    if (!st.runs.length) return;
+    const x = st.blk; let runs = squeeze(st.runs); st.runs = [];
+    const real = runs.filter(r => !r.zero);
+    if (!real.length) { st.runs = runs; return; }
+    const last = real[real.length - 1];
+    if (last.br) runs = runs.filter(r => r !== last);
+    else if (last.pre && last.text.endsWith('\n')) last.text = last.text.slice(0, -1);
+    addPara(st, x, runs);
+  }
+  function addPara(st, x, runs, extra) {
+    const p = { ...x, runs, before: st.pend, after: 0, ...extra };
+    if (x.li && !x.li.used) { p.num = x.li; x.li.used = true; }
+    if (x.brk && !x.brk.used) { p.pageBreak = true; x.brk.used = true; }
+    st.pend = 0; st.out.push(p);
+  }
+  function runXml(r, base) {
+    if (r.xml) return r.xml;
+    const pr = rPr(r.p, base);
+    if (r.br) return `<w:r>${pr}<w:br/></w:r>`;
+    return r.text.split(/(\r?\n|\t)/).map(t => !t ? '' : /\n/.test(t) ? `<w:r>${pr}<w:br/></w:r>` : t === '\t' ? `<w:r>${pr}<w:tab/></w:r>` : `<w:r>${pr}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>`).join('');
+  }
+  const bdr = (tag, b, space) => `<w:${tag} w:val="${b.val}" w:sz="${b.sz}" w:space="${space}" w:color="${b.color}"/>`;
+  function paraXml(p) {
+    const base = styleBase[p.style]; let s = '';
+    if (p.style !== 'Normal') s += `<w:pStyle w:val="${p.style}"/>`;
+    if (p.keep) s += '<w:keepNext/>';
+    if (p.pageBreak) s += '<w:pageBreakBefore/>';
+    if (p.num) s += `<w:numPr><w:ilvl w:val="${p.num.lvl}"/><w:numId w:val="${p.num.id}"/></w:numPr>`;
+    if (p.box) { const b = ['top', 'left', 'bottom', 'right'].filter(k => p.box[k]).map(k => bdr(k, p.box[k], p.box[k].space)).join(''); if (b) s += `<w:pBdr>${b}</w:pBdr>`; }
+    if (p.shade) s += `<w:shd w:val="clear" w:color="auto" w:fill="${p.shade}"/>`;
+    if (p.before !== (headBefore[p.style] || 0) || p.after) s += `<w:spacing w:before="${p.before}" w:after="${p.after}"/>`;
+    const hang = p.num ? ` w:hanging="${p.num.hang}"` : p.first > 0 ? ` ${p.firstChars ? `w:firstLineChars="${p.firstChars}" ` : ''}w:firstLine="${p.first}"` : p.first < 0 ? ` w:hanging="${-p.first}"` : '';
+    if (p.left || p.right || hang) s += `<w:ind w:left="${p.left}" w:right="${p.right}"${hang}/>`;
+    if (p.align !== 'left') s += `<w:jc w:val="${p.align}"/>`;
+    let body = '', link = null;
+    for (const r of p.runs) {
+      const l = r.link || null;
+      if (l !== link) { if (link) body += '</w:hyperlink>'; if (l) body += `<w:hyperlink ${l}>`; link = l; }
+      body += runXml(r, base);
+    }
+    return `<w:p>${s && `<w:pPr>${s}</w:pPr>`}${body}${link ? '</w:hyperlink>' : ''}</w:p>`;
+  }
+  const outXml = st => st.out.map(o => o.table || paraXml(o)).join('');
+
+  /* --- 要素ごとの処理 --- */
+  function border(c, side) {
+    const w = num(c[`border${side}Width`]), k = c[`border${side}Style`];
+    if (!w || k === 'none' || k === 'hidden') return null;
+    const color = over(c[`border${side}Color`], 'FFFFFF'); if (!color) return null;
+    return { val: { dashed: 'dashed', dotted: 'dotted', double: 'double' }[k] || 'single', sz: Math.min(96, Math.max(2, Math.round(w * 6 / (k === 'double' ? 3 : 1)))), color: opt.look ? color : 'auto' };
+  }
+  function hrefOf(a) {
+    const h = (a.getAttribute('href') || '').trim();
+    if (h[0] === '#') { let id = h.slice(1); try { id = decodeURIComponent(id); } catch { /* そのまま */ } return marks.has(id) ? `w:anchor="${marks.get(id)}"` : null; }
+    let u = h;
+    if (!/^(https?|mailto|tel):/i.test(h)) { if (!src.base || !h || /^[a-z][\w+.-]*:/i.test(h)) return null; try { u = new URL(h, src.base).href; } catch { return null; } }
+    try { u = new URL(u).href; } catch { return null; }
+    if (!linkIds.has(u)) linkIds.set(u, addRel('hyperlink', u, true));
+    return `r:id="${linkIds.get(u)}"`;
+  }
+  function mark(el, st) {
+    for (const id of new Set([el.id, el.getAttribute('name')])) if (id && marks.has(id) && !marks.get(id + '\0')) {
+      marks.set(id + '\0', 1); const n = markNo++;
+      st.runs.push({ zero: true, xml: `<w:bookmarkStart w:id="${n}" w:name="${marks.get(id)}"/><w:bookmarkEnd w:id="${n}"/>` });
+    }
+  }
+  async function image(el, x, st) {
+    const alt = (el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim();
+    const r = el.getBoundingClientRect(); let w = r.width, h = r.height, url;
+    try {
+      if (el.hasAttribute('data-h2w-missing')) throw 0;
+      if (el.tagName === 'IMG') { url = el.src; w ||= el.naturalWidth; h ||= el.naturalHeight; }
+      else {
+        const c = el.cloneNode(true); c.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); c.setAttribute('width', w); c.setAttribute('height', h);
+        const a = [el, ...el.querySelectorAll('*')], b = [c, ...c.querySelectorAll('*')];
+        a.forEach((e, i) => { const s = css(e); for (const k of ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'font-family', 'font-size', 'font-weight', 'text-anchor', 'dominant-baseline', 'opacity', 'fill-opacity', 'stroke-opacity', 'color', 'display', 'visibility']) b[i].style.setProperty(k, s.getPropertyValue(k)); });
+        url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(c));
+      }
+      if (w < 2 || h < 2) { if (el.tagName === 'IMG' && !el.naturalWidth) throw 0; return; }
+      if (!mediaBySrc.has(url)) {
+        let bytes = dataBytes(url), type = imageType(bytes);
+        if (!type) { const k = el.tagName === 'IMG' && !/^data:image\/svg/i.test(url) ? 1 : 2; bytes = await toPNG(url, k === 1 ? el.naturalWidth : w * k, k === 1 ? el.naturalHeight : h * k); type = 'png'; }
+        const name = `image${media.length + 1}.${type}`; media.push([name, bytes]);
+        mediaBySrc.set(url, addRel('image', 'media/' + name));
+      }
+    } catch {
+      warn.img++;
+      st.runs.push({ text: `［画像${alt ? '：' + alt : ''}］`, p: props(el, x), link: x.link }); return;
+    }
+    const k = Math.min(1, x.width / PX / w, (ph - MARGIN * 2) * 0.9 / PX / h), cx = Math.round(w * k * 9525), cy = Math.round(h * k * 9525), n = ++drawNo;
+    st.runs.push({ link: x.link, xml: `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="画像 ${n}" descr="${esc(alt)}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="画像 ${n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${mediaBySrc.get(url)}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>` });
+  }
+  function ruby(el, x, st) {
+    let base = '';
+    const p = props(el, x), pr = rPr(p, styleBase[x.style]), t = s => `<w:t xml:space="preserve">${esc(s)}</w:t>`;
+    const put = rt => {
+      const b = base.replace(/\s+/g, ' ').trim(); base = ''; if (!b) return;
+      if (!rt) { st.runs.push({ text: b, p, link: x.link }); return; }
+      const rs = Math.max(8, Math.round(p.size / 2)), rp = pr.replace(/<w:szC?s? [^>]*>/g, '').replace(/^<w:rPr>|<\/w:rPr>$/g, '');
+      st.runs.push({ link: x.link, xml: `<w:r>${pr}<w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="${rs}"/><w:hpsRaise w:val="${p.size - 2}"/><w:hpsBaseText w:val="${p.size}"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt><w:r><w:rPr>${orderSize(rp, rs)}</w:rPr>${t(rt)}</w:r></w:rt><w:rubyBase><w:r>${pr}${t(b)}</w:r></w:rubyBase></w:ruby></w:r>` });
+    };
+    const go = n => { for (const k of n.childNodes) { if (k.nodeType === 3) base += k.data; else if (k.nodeType === 1) { if (k.localName === 'rt') put(k.textContent.trim()); else if (k.localName !== 'rp') go(k); } } };
+    go(el); put('');
+  }
+  const orderSize = (s, z) => { const i = s.search(/<w:(u|shd|vertAlign) /), sz = `<w:sz w:val="${z}"/><w:szCs w:val="${z}"/>`; return i < 0 ? s + sz : s.slice(0, i) + sz + s.slice(i); };
+
+  function newNum(type, lvl, start, left, hang) {
+    const id = nums.length + 1; let fmt = 'bullet', text, f = '';
+    const q = /^["'](.*)["']$/.exec(type);
+    if (q) text = q[1].trim() || '•';
+    else if (type === 'circle') { text = 'o'; f = 'Courier New'; }
+    else if (type === 'square') { text = '\uf0a7'; f = 'Wingdings'; }
+    else if (type === 'disc' || /^disclosure/.test(type)) { text = '•'; f = 'Arial'; }
+    else { fmt = LISTS[type] || 'decimal'; text = `%${lvl + 1}${/^japanese|aiueo|iroha/.test(fmt) ? '、' : '.'}`; }
+    nums.push(`<w:lvl w:ilvl="${lvl}"><w:start w:val="${start}"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${esc(text)}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="${hang}"/></w:pPr>${f && `<w:rPr><w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${f}" w:hint="default"/></w:rPr>`}</w:lvl>`);
+    return id;
+  }
+
+  async function table(el, x, st) {
+    flush(st);
+    const cap = el.caption, tc = css(el), capBottom = cap && css(cap).captionSide === 'bottom';
+    if (cap && !capBottom) { await walk(cap, x, st); flush(st); const l = st.out[st.out.length - 1]; if (l && !l.table) l.keep = true; }
+    const rows = [...el.rows].filter(r => css(r).display !== 'none'); if (!rows.length) return;
+    // 結合を展開して格子にする
+    const grid = rows.map(() => []); let cols = 0;
+    rows.forEach((r, y) => {
+      let cx = 0;
+      for (const cell of r.cells) {
+        if (css(cell).display === 'none') continue;
+        while (grid[y][cx]) cx++;
+        const last = rows.findLastIndex(q => q.parentNode === r.parentNode), rs = cell.rowSpan === 0 ? last - y + 1 : Math.min(cell.rowSpan, last - y + 1);
+        let cs = Math.min(cell.colSpan, 60); for (let i = 1; i < cs; i++) if (grid[y][cx + i]) { cs = i; break; }
+        for (let j = 0; j < rs; j++) for (let i = 0; i < cs; i++) grid[y + j][cx + i] = { cell, cs, rs, head: !i, top: !j, bottom: j === rs - 1 };
+        cx += cs; cols = Math.max(cols, cx);
+      }
+      cols = Math.max(cols, grid[y].length);
+    });
+    if (!cols) return;
+    const W = Array(cols).fill(0);
+    grid.forEach(r => r.forEach((g, i) => { if (g && g.cs === 1 && !W[i]) W[i] = g.cell.getBoundingClientRect().width; }));
+    grid.forEach(r => r.forEach((g, i) => { if (g && g.head && g.cs > 1) { const idx = Array.from({ length: g.cs }, (_, k) => i + k), miss = idx.filter(k => !W[k]); if (miss.length) { const rest = Math.max(20, g.cell.getBoundingClientRect().width - idx.reduce((a, k) => a + W[k], 0)); miss.forEach(k => { W[k] = rest / miss.length; }); } } }));
+    const avail = x.width - 20, sum = W.reduce((a, b) => a + (b || 20), 0), pcs = css(el.parentElement), room = el.parentElement.clientWidth - num(pcs.paddingLeft) - num(pcs.paddingRight), want = sum > room * 0.95 || sum * PX > avail * 0.95 ? avail : Math.min(avail, sum * PX * Math.max(S, 0.8) * 1.05);
+    const w = W.map(v => Math.max(200, Math.round((v || 20) / sum * want))), total = w.reduce((a, b) => a + b, 0);
+
+    const carry = st.runs; st.runs = [];
+    if (st.out.length) { const l = st.out[st.out.length - 1]; if (l.table) st.out.push({ ...x, style: 'Normal', runs: [], before: st.pend, after: 0, left: 0, right: 0, first: 0, align: 'left', shade: null, box: null }); else l.after = st.pend; }
+    let first = carry, xml = '';
+    const T = ['Top', 'Left', 'Bottom', 'Right'];
+    for (let y = 0; y < rows.length; y++) {
+      const r = rows[y], rc = css(r), pc = css(r.parentNode), isHead = r.parentNode.localName === 'thead' && rows.slice(0, y).every(q => q.parentNode === r.parentNode);
+      let cells = '';
+      for (let i = 0; i < cols;) {
+        const g = grid[y][i];
+        if (!g) { cells += `<w:tc><w:tcPr><w:tcW w:w="${w[i]}" w:type="dxa"/></w:tcPr><w:p/></w:tc>`; i++; continue; }
+        const c = css(g.cell), cwid = w.slice(i, i + g.cs).reduce((a, b) => a + b, 0);
+        let bg = x.bg; for (const s of [tc, pc, rc, c]) bg = over(s.backgroundColor, bg) || bg;
+        const edge = { Top: y === 0, Bottom: y === rows.length - 1, Left: i === 0, Right: i + g.cs === cols };
+        const b = T.map(s => {
+          if (s === 'Top' && !g.top || s === 'Bottom' && !g.bottom) return '';
+          const v = border(c, s) || (s === 'Top' || s === 'Bottom' || edge[s] ? border(rc, s) : null) || (edge[s] ? border(tc, s) || border(pc, s) : null);
+          return v ? bdr(s.toLowerCase(), v, 0) : '';
+        }).join('');
+        const pad = T.map(s => `<w:${s.toLowerCase()} w:w="${Math.min(300, tw(c['padding' + s]))}" w:type="dxa"/>`).join('');
+        const va = c.verticalAlign, vx = va === 'middle' || va === 'inherit' ? 'center' : va === 'bottom' ? 'bottom' : '';
+        cells += `<w:tc><w:tcPr><w:tcW w:w="${cwid}" w:type="dxa"/>${g.cs > 1 ? `<w:gridSpan w:val="${g.cs}"/>` : ''}${g.rs > 1 ? `<w:vMerge${g.top ? ' w:val="restart"' : ''}/>` : ''}${b && `<w:tcBorders>${b}</w:tcBorders>`}${opt.look && bg !== 'FFFFFF' && bg !== x.bg ? `<w:shd w:val="clear" w:color="auto" w:fill="${bg}"/>` : ''}<w:tcMar>${pad}</w:tcMar>${vx && `<w:vAlign w:val="${vx}"/>`}</w:tcPr>`;
+        if (g.top) {
+          const sub = newState(first); first = [];
+          const inner = Math.max(300, cwid - Math.min(300, tw(c.paddingLeft)) - Math.min(300, tw(c.paddingRight)));
+          await walk(g.cell, { ...x, bg: opt.look ? bg : 'FFFFFF', shade: null, box: null, rbg: null, left: 0, right: 0, first: 0, li: null, brk: null, depth: 0, width: inner, cell: true }, sub);
+          flush(sub);
+          if (sub.out[0] && !sub.out[0].table) sub.out[0].before = 0;
+          cells += outXml(sub) + (!sub.out.length || sub.out[sub.out.length - 1].table ? '<w:p/>' : '');
+        } else cells += '<w:p/>';
+        cells += '</w:tc>'; i += g.cs;
+      }
+      xml += `<w:tr><w:trPr><w:cantSplit/>${isHead ? '<w:tblHeader/>' : ''}</w:trPr>${cells}</w:tr>`;
+    }
+    const mid = el.align === 'center' || Math.abs(num(tc.marginLeft) - num(tc.marginRight)) < 2 && num(tc.marginLeft) > 8;
+    st.pend = 0;
+    st.out.push({ table: `<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/>${mid ? '<w:jc w:val="center"/>' : ''}${x.left && !mid ? `<w:tblInd w:w="${x.left}" w:type="dxa"/>` : ''}<w:tblLayout w:type="autofit"/></w:tblPr><w:tblGrid>${w.map(v => `<w:gridCol w:w="${v}"/>`).join('')}</w:tblGrid>${xml}</w:tbl>` });
+    if (cap && capBottom) await walk(cap, x, st);
+  }
+
+  const bodyLen = root.textContent.length || 1;
+  const SKIP = /^(style|title|head|area|map|param|track|datalist|button|rp|optgroup|option|canvas|dialog)$/;
+  async function walk(node, x, st) {
+    if (node.nodeType === 3) {
+      const e = node.parentElement, ws = css(e).whiteSpace, keepAll = /^(pre|pre-wrap|break-spaces)$/.test(ws);
+      let t = node.data; const tt = css(e).textTransform;
+      if (tt === 'uppercase') t = t.toUpperCase(); else if (tt === 'lowercase') t = t.toLowerCase();
+      if (ws === 'pre-line') t.split('\n').forEach((s, i) => { if (i) st.runs.push({ br: true, p: props(e, x) }); if (s) st.runs.push({ text: s, p: props(e, x), link: x.link }); });
+      else st.runs.push({ text: t, pre: keepAll, p: props(e, x), link: x.link });
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node, tag = el.localName, c = css(el);
+    if (SKIP.test(tag) || c.display === 'none') return;
+    if (c.position === 'absolute' || c.position === 'fixed') { const r = el.getBoundingClientRect(); if (r.width <= 1.5 && r.height <= 1.5 && !el.querySelector('math')) return; }
+    // KaTeXやMathJaxの出力は、中に入っているMathMLだけを使う
+    const m = tag === 'math' ? el : el.matches('.katex,mjx-container') ? el.querySelector('math') : null;
+    if (m) {
+      const block = m.getAttribute('display') === 'block' || !!el.closest('.katex-display') || el.getAttribute('display') === 'true';
+      const o = `<m:oMath>${mathRow([...m.children])}</m:oMath>`;
+      if (block) flush(st);
+      st.runs.push({ xml: block ? `<m:oMathPara>${o}</m:oMathPara>` : o });
+      if (block) flush(st);
+      return;
+    }
+    mark(el, st);
+    if (c.visibility === 'hidden' && !el.children.length) return;
+    if (tag === 'br') { st.runs.push({ br: true, p: props(el, x) }); return; }
+    if (tag === 'wbr') return;
+    if (tag === 'ruby') return ruby(el, x, st);
+    if (tag === 'img' || tag === 'svg') {
+      const block = c.display === 'block'; if (block) flush(st);
+      if (block && num(c.marginLeft) > 8 && Math.abs(num(c.marginLeft) - num(c.marginRight)) < 2) { const b = st.blk; st.blk = { ...b, align: 'center', first: 0 }; await image(el, x, st); flush(st); st.blk = b; return; }
+      await image(el, x, st); if (block) flush(st); return;
+    }
+    if (/^(input|select|textarea)$/.test(tag)) {
+      const t = tag === 'select' ? [...el.selectedOptions].map(o => o.text).join('、') : el.type === 'checkbox' ? (el.checked ? '☑' : '☐') : el.type === 'radio' ? (el.checked ? '◉' : '○') : /^(hidden|submit|button|reset|image|file|password)$/.test(el.type) ? '' : el.value;
+      if (t) st.runs.push({ text: t, pre: true, p: props(el, x) }); return;
+    }
+    if (tag === 'hr') {
+      flush(st); st.pend = Math.max(st.pend, tw(c.marginTop));
+      const col = opt.look && (border(c, 'Top') || border(c, 'Bottom'))?.color || opt.look && over(c.backgroundColor, 'FFFFFF') || 'A0A0A0';
+      addPara(st, { ...x, li: null, style: 'Normal', shade: null, box: { bottom: { val: 'single', sz: 6, color: col, space: 1 } } }, []);
+      st.pend = tw(c.marginBottom); return;
+    }
+
+    const y = { ...x }, deco = c.textDecorationLine;
+    if (deco.includes('underline')) y.u = true;
+    if (deco.includes('line-through')) y.s = true;
+    if (tag === 'a' && el.hasAttribute('href')) y.link = hrefOf(el);
+    const block = !/^(inline|contents|ruby)/.test(c.display) || el === root;
+    if (!block) {
+      if (c.verticalAlign === 'super' || c.verticalAlign === 'sub') { y.va = c.verticalAlign + 'script'; y.vaPx = x.vaPx || num(css(el.parentElement).fontSize); }
+      const bg = opt.look && over(c.backgroundColor, x.rbg || x.bg); if (bg && bg !== x.bg) y.rbg = bg;
+      for (const k of el.childNodes) await walk(k, y, st);
+      return;
+    }
+
+    flush(st);
+    y.brk = /^(page|always|left|right)$/.test(c.breakBefore) ? { used: !st.out.length } : x.brk;
+    if (tag === 'table') { st.pend = Math.max(st.pend, tw(c.marginTop)); await table(el, y, st); st.pend = Math.max(st.pend, tw(c.marginBottom)); return; }
+    const a = c.textAlign;
+    y.align = /center/.test(a) ? 'center' : /right|^end/.test(a) ? 'right' : a === 'justify' ? 'both' : 'left';
+    const ti = num(c.textIndent), em = ti / num(c.fontSize);
+    y.first = tw(ti); y.firstChars = ti > 0 && Math.abs(em - Math.round(em)) < 0.05 ? Math.round(em) * 100 : 0;
+    if (/^h[1-6]$/.test(tag)) y.style = 'Heading' + tag[1];
+    else if (tag === 'pre') y.style = 'Code';
+    else if (tag === 'caption' || tag === 'figcaption') y.style = 'Caption';
+
+    // 全体を包むだけの箱の余白や枠は、用紙の余白と重なるので使わない
+    const wrap = el === root || /^(div|main|article|section|form|center|body)$/.test(tag) && el.textContent.length > bodyLen * 0.8;
+    if (!wrap && !/^(td|th|li)$/.test(tag)) {
+      const bg = opt.look ? over(c.backgroundColor, x.bg) : null;
+      const box = {}; let any = 0;
+      for (const s of ['Top', 'Left', 'Bottom', 'Right']) { const b = border(c, s); if (b) { b.space = Math.min(s === 'Left' || s === 'Right' ? 12 : 8, Math.max(1, Math.round(num(c['padding' + s]) * 0.75 * S))); box[s.toLowerCase()] = b; any++; } }
+      if (bg && bg !== x.bg) { y.bg = y.shade = bg; y.rbg = null; for (const k of ['top', 'left', 'bottom', 'right']) box[k] ||= { val: 'single', sz: 4, color: bg, space: 4 }; any = 4; }
+      if (any) y.box = { ...x.box, ...box };
+      if (tag !== 'ul' && tag !== 'ol') {
+        const quote = /^(blockquote|dd)$/.test(tag), own = /^(p|pre|h[1-6]|figure|div|section|aside)$/.test(tag);
+        const ml = quote || own ? num(c.marginLeft) : 0, mrg = quote || own ? num(c.marginRight) : 0;
+        const pl = quote || any ? Math.max(num(c.paddingLeft) + num(c.borderLeftWidth), box.left ? 8 : 0) : 0, prr = quote || any ? Math.max(num(c.paddingRight), box.right ? 8 : 0) : 0;
+        const centered = !quote && ml > 40 && Math.abs(ml - mrg) < 2;
+        y.left = x.left + tw(pl) + (centered || tag === 'figure' ? 0 : Math.max(0, tw(ml))); y.right = x.right + tw(prr) + (centered || tag === 'figure' ? 0 : Math.max(0, tw(mrg)));
+        // 狭い場所で字下げしすぎない
+        if (x.width - (y.left - x.left) - (y.right - x.right) < 1200) { y.left = x.left; y.right = x.right; }
+        y.width = x.width - (y.left - x.left) - (y.right - x.right);
+      }
+    }
+    if (tag === 'ul' || tag === 'ol' || tag === 'menu') { y.depth = x.depth + 1; y.list = { start: tag === 'ol' ? el.start : 1, nums: new Map() }; y.listLeft = x.left; y.li = null; }
+    if (tag === 'li') {
+      const type = c.listStyleType, l = x.list || { start: 1, nums: new Map() }, lvl = Math.min(8, Math.max(0, x.depth - 1));
+      if (c.display === 'list-item' && type !== 'none') {
+        const ordered = LISTS[type], hang = ordered ? Math.max(420, NORMAL.size * 20) : 360;
+        y.left = x.left + hang + (x.depth === 1 ? 60 : 0); y.width = x.width - hang;
+        const key = type; if (el.hasAttribute('value') || !l.nums.has(key)) l.nums.set(key, newNum(type, lvl, el.hasAttribute('value') ? el.value : l.start, y.left, hang));
+        y.li = { id: l.nums.get(key), lvl, hang, used: false };
+      } else { y.left = x.left + tw(css(el.parentElement).paddingLeft); y.width = x.width - (y.left - x.left); y.li = null; }
+    }
+    if (tag === 'pre') y.first = 0;
+
+    if (el !== root && tag !== 'td' && tag !== 'th') st.pend = Math.max(st.pend, tw(c.marginTop));
+    const prev = st.blk; st.blk = y;
+    for (const k of el.childNodes) await walk(k, y, st);
+    flush(st); st.blk = prev;
+    if (el !== root && tag !== 'td' && tag !== 'th') st.pend = Math.max(st.pend, tw(c.marginBottom));
+    if (/^(page|always)$/.test(c.breakAfter) && prev) { let n = prev; n.brk = { used: false }; }
+  }
+
+  const st = newState();
+  const ctx = { style: 'Normal', align: 'left', left: 0, right: 0, first: 0, firstChars: 0, width: cw, depth: 0, bg: 'FFFFFF', shade: null, box: null, li: null, brk: null, link: null, rbg: null };
+  st.blk = ctx;
+  await walk(root, ctx, st);
+  flush(st);
+  if (st.runs.length) addPara(st, ctx, st.runs);
+  if (!st.out.length || st.out[st.out.length - 1].table) st.out.push({ ...ctx, runs: [], before: 0, after: 0 });
+  st.out.forEach(p => { if (!p.table && p.style.startsWith('Heading') && !p.runs.length) p.style = 'Normal'; });
+
+  /* --- 部品の書き出し --- */
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
+  const land = pw > ph ? ' w:orient="landscape"' : '';
+  const document_ = `${HEAD}<w:document ${NS}><w:body>${outXml(st)}<w:sectPr><w:pgSz w:w="${pw}" w:h="${ph}"${land}/><w:pgMar w:top="${MARGIN}" w:right="${MARGIN}" w:bottom="${MARGIN}" w:left="${MARGIN}" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  const lang = /^(zh|ko)/i.test(src.lang) ? src.lang : 'ja-JP';
+  const pstyle = (id, name, ppr, base, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/>${extra}<w:qFormat/><w:pPr>${ppr}</w:pPr>${rPr(base, NORMAL)}</w:style>`;
+  const styles = `${HEAD}<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr>${rFonts(mainFont)}<w:sz w:val="${NORMAL.size}"/><w:szCs w:val="${NORMAL.size}"/><w:lang w:val="en-US" w:eastAsia="${esc(lang)}" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:line="288" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>`
+    + '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>'
+    + [1, 2, 3, 4, 5, 6].map(i => pstyle('Heading' + i, 'heading ' + i, `<w:keepNext/><w:keepLines/><w:spacing w:before="${headBefore['Heading' + i]}"/><w:outlineLvl w:val="${i - 1}"/>`, styleBase['Heading' + i], '<w:next w:val="Normal"/>')).join('')
+    + pstyle('Caption', 'caption', '', styleBase.Caption) + pstyle('Code', 'HTML Code Block', '<w:spacing w:line="240" w:lineRule="auto"/>', styleBase.Code)
+    + '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style></w:styles>';
+  const numbering = `${HEAD}<w:numbering ${NS}>${nums.map((l, i) => `<w:abstractNum w:abstractNumId="${i}"><w:multiLevelType w:val="hybridMultilevel"/>${l}</w:abstractNum>`).join('')}${nums.map((_, i) => `<w:num w:numId="${i + 1}"><w:abstractNumId w:val="${i}"/></w:num>`).join('')}</w:numbering>`;
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', P = 'http://schemas.openxmlformats.org/package/2006', WT = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const now = new Date().toISOString().replace(/\.\d+/, '');
+  const blob = await zip([
+    ['[Content_Types].xml', `${HEAD}<Types xmlns="${P}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Override PartName="/word/document.xml" ContentType="${WT}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${WT}.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="${WT}.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="${WT}.settings+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`],
+    ['_rels/.rels', `${HEAD}<Relationships xmlns="${P}/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="${P}/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`],
+    ['docProps/core.xml', `${HEAD}<cp:coreProperties xmlns:cp="${P}/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(src.title)}</dc:title><dcterms:created xsi:type="dcterms:W3CDTF">${now}</dcterms:created></cp:coreProperties>`],
+    ['word/document.xml', document_], ['word/styles.xml', styles], ['word/numbering.xml', numbering],
+    ['word/settings.xml', `${HEAD}<w:settings ${NS}><w:characterSpacingControl w:val="compressPunctuation"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`],
+    ['word/_rels/document.xml.rels', `${HEAD}<Relationships xmlns="${P}/relationships"><Relationship Id="rId1" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${R}/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="${R}/settings" Target="settings.xml"/>${rels.join('')}</Relationships>`],
+    ...media.map(([n, b]) => ['word/media/' + n, b])
+  ]);
+  return { blob, warn };
+}
+
+/* ===== 画面 ===== */
+const $ = id => document.getElementById(id), isHtml = p => /\.(x?html?|xht)$/i.test(p);
+const options = () => ({ paper: $('paper').value, font: $('font').value, size: +$('size').value, look: $('look').checked, mainOnly: $('mainOnly').checked });
+let busy = false;
+async function run(files) {
+  if (busy) return; busy = true;
+  const list = $('results'); list.replaceChildren();
+  const add = () => { const li = document.createElement('li'); list.append(li); return li; };
+  const line = (li, t, cls) => { const d = document.createElement('div'); d.textContent = t; if (cls) d.className = cls; li.append(d); };
+  try {
+    const pages = files.filter(f => isHtml(f.path)), saved = new Set(files.map(f => f.path.replace(/\.[^.]+$/, '')));
+    // 保存したWebページの付属フォルダにあるHTMLは部品なので対象にしない
+    const targets = pages.filter(f => { const m = /^(.*?)(_files|\.files)\//.exec(f.path); return !(m && saved.has(m[1])); });
+    if (!targets.length) line(add(), 'HTMLファイル（.html / .htm）が見つかりませんでした。', 'err');
+    for (const f of targets) {
+      const li = add(); line(li, `${f.path} を変換しています…`);
+      try {
+        const { blob, warn } = await convert(decodeText(await readBytes(f.file)), makeFinder(files, f.path), options());
+        li.replaceChildren();
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = f.file.name.replace(/\.[^.]+$/, '') + '.docx'; a.textContent = a.download;
+        li.append(a, ' に変換しました');
+        if (warn.img) line(li, `画像${warn.img}点を取り込めず、位置だけ文字で残しました。画像ファイルをHTMLと一緒に入れると取り込めます（Web上の画像は、通信しないため取り込みません）。`, 'warn');
+        if (warn.css) line(li, `CSSファイル${warn.css}点が見つからず、見た目の一部が反映されていません。`, 'warn');
+        a.click();
+      } catch (e) { console.error(e); li.replaceChildren(); line(li, `${f.path} を変換できませんでした（${e.message || e}）`, 'err'); }
+    }
+  } finally { busy = false; }
+}
+async function entryFiles(entry, path = '') {
+  if (entry.isFile) return [{ path: path + entry.name, file: await new Promise((a, b) => entry.file(a, b)) }];
+  const rd = entry.createReader(), out = [];
+  for (;;) { const es = await new Promise((a, b) => rd.readEntries(a, b)); if (!es.length) return out; for (const e of es) out.push(...await entryFiles(e, path + entry.name + '/')); }
+}
+const drop = $('drop');
+$('pickFiles').onclick = () => $('files').click();
+$('pickFolder').onclick = () => $('folder').click();
+for (const id of ['files', 'folder']) $(id).onchange = e => { const fs = [...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f })); e.target.value = ''; if (fs.length) run(fs); };
+addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) drop.classList.remove('over'); });
+addEventListener('drop', async e => {
+  e.preventDefault(); drop.classList.remove('over');
+  const es = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+  const fs = es.length ? (await Promise.all(es.map(n => entryFiles(n)))).flat() : [...e.dataTransfer.files].map(f => ({ path: f.name, file: f }));
+  if (fs.length) run(fs);
+});
+</script>
+</body>
+</html>
